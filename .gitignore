@@ -1,0 +1,26 @@
+# Environment & Secrets (NEVER commit .env!)
+.env
+.env.local
+.env.*.local
+*.json.key
+*credentials*.json
+
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+
+# ADK local state / artifacts
+.adk/
+*.db
+*.sqlite3
+
+# macOS / Editors
+.DS_Store
+.vscode/
+.idea/

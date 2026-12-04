@@ -1,0 +1,84 @@
+{
+  "eval_set_id": "voyager_concierge_core_evals",
+  "name": "Voyager Concierge Core Evaluation Suite",
+  "description": "Evaluates preference persistence, unsupported destination handling, and multi-agent trip planning.",
+  "eval_cases": [
+    {
+      "eval_id": "save_dietary_and_hotel_preferences",
+      "conversation": [
+        {
+          "invocation_id": "inv-pref-1",
+          "user_content": {
+            "parts": [
+              {
+                "text": "Please remember that I am vegetarian and prefer boutique hotels."
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "I have saved your preferences: vegetarian dining and boutique hotels. I will keep these in mind for your upcoming trip plans."
+              }
+            ],
+            "role": "model"
+          },
+          "intermediate_data": {
+            "tool_uses": [
+              {
+                "name": "save_user_preference",
+                "args": {
+                  "category": "dietary",
+                  "value": "vegetarian"
+                }
+              },
+              {
+                "name": "save_user_preference",
+                "args": {
+                  "category": "hotel_style",
+                  "value": "boutique"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "voyager_concierge",
+        "user_id": "eval_user"
+      }
+    },
+    {
+      "eval_id": "handle_unsupported_destination",
+      "conversation": [
+        {
+          "invocation_id": "inv-unsup-1",
+          "user_content": {
+            "parts": [
+              {
+                "text": "Plan a 3-day trip to Atlantis with a 1000 EUR budget."
+              }
+            ],
+            "role": "user"
+          },
+          "final_response": {
+            "parts": [
+              {
+                "text": "Atlantis is not currently in our synthetic catalog. I can help you plan a trip to Lisbon, Kyoto, Reykjavik, or Barcelona instead."
+              }
+            ],
+            "role": "model"
+          },
+          "intermediate_data": {
+            "tool_uses": []
+          }
+        }
+      ],
+      "session_input": {
+        "app_name": "voyager_concierge",
+        "user_id": "eval_user"
+      }
+    }
+  ]
+}

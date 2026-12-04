@@ -5,7 +5,8 @@ description = "Synthetic multi-agent personal trip & itinerary concierge built w
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "google-adk>=1.0.0",
+    "google-adk[db]>=1.0.0",
+    "google-cloud-dlp>=3.25.0",
     "pydantic>=2.10.0",
     "pydantic-settings>=2.7.0",
     "python-dotenv>=1.0.1",

@@ -20,6 +20,13 @@ build/
 *.db
 *.sqlite3
 
+# Terraform state & secrets
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+
 # macOS / Editors
 .DS_Store
 .vscode/

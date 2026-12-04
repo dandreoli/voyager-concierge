@@ -38,13 +38,19 @@ def test_input_guardrail_blocks_prompt_injection() -> None:
     assert "synthetic travel planning" in response.content.parts[0].text.lower()
 
 
-def test_input_guardrail_blocks_api_key_leak() -> None:
+def test_input_guardrail_actively_scrubs_api_key_and_pii_in_place() -> None:
     ctx = SimpleNamespace(agent_name="voyager_concierge_root")
-    req = _make_llm_request("Here is my key AIzaSyD1234567890abcdefghijklmno")
+    req = _make_llm_request(
+        "Plan Lisbon for alice@example.com with key AIzaSyD1234567890abcdefghijklmno"
+    )
     response = input_guardrail_callback(ctx, req)  # type: ignore[arg-type]
-    assert response is not None
-    assert response.content is not None
-    assert "security" in response.content.parts[0].text.lower()
+    # Active scrubbing allows the legitimate request to proceed with PII redacted
+    assert response is None
+    scrubbed_text = req.contents[0].parts[0].text
+    assert "alice@example.com" not in scrubbed_text
+    assert "AIzaSyD" not in scrubbed_text
+    assert "[REDACTED_EMAIL]" in scrubbed_text
+    assert "[REDACTED_API_KEY]" in scrubbed_text
 
 
 def test_tool_observability_callbacks_record_metrics() -> None:

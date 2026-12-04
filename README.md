@@ -9,7 +9,7 @@ A **100% synthetic** multi-agent concierge built with **Google Agent Development
 ## Problem & Solution
 
 - **Problem:** Planning a multi-day trip requires balancing flights, accommodation, local activities, weather, dietary/style preferences, and a hard budget — often forcing travelers to redo calculations and repeat preferences across sessions.
-- **Solution:** **Voyager Concierge** coordinates specialized agents that research options in parallel, deterministically compute budgets via Python tools, iteratively refine drafts through a **Draft → Critic** loop until budget and preference constraints are satisfied, remember user preferences across sessions, and export the final itinerary as a Markdown artifact.
+- **Solution:** **Voyager Concierge** coordinates specialized agents across a 3-tier Gemini model routing strategy, researches options in parallel, deterministically computes budgets via Python tools, iteratively refines drafts through a **Draft → Critic** loop, enforces **Human-in-the-Loop (HITL)** confirmation before high-value bookings, persists sessions in SQLite/PostgreSQL with automatic history compaction, actively scrubs PII via **Google Cloud DLP + local fallback**, and provisions cloud infrastructure declaratively with **Terraform**.
 
 ---
 
@@ -17,17 +17,19 @@ A **100% synthetic** multi-agent concierge built with **Google Agent Development
 
 ```mermaid
 flowchart TD
-    U["User"] --> C["voyager_concierge_root (LlmAgent)<br/>Guardrails · Memory Recall · Artifact Export"]
-    C -->|"Delegates trip planning"| S["trip_planning_pipeline (SequentialAgent)"]
+    U["User"] --> G["Input Guardrail + Active PII Scrubber<br/>(Cloud DLP + Local Fallback)"]
+    G --> C["voyager_concierge_root (LlmAgent)<br/>Dynamic Model Router (gemini-4-hydrogen / 3.8-flash / 4-neon)<br/>Memory Recall · Artifact Export · HITL Booking"]
+    C -->|"Delegates trip planning"| S["trip_planning_pipeline (SequentialAgent)<br/>+ Post-Pipeline Context Compaction"]
     S --> P["parallel_research_agent (ParallelAgent)"]
-    P --> F["flight_hotel_researcher<br/>search_flights · search_hotels"]
-    P --> A["activity_weather_researcher<br/>search_activities · get_weather_forecast"]
+    P --> F["flight_hotel_researcher (gemini-3.8-flash)<br/>search_flights · search_hotels"]
+    P --> A["activity_weather_researcher (gemini-3.8-flash)<br/>search_activities · get_weather_forecast"]
     S --> L["itinerary_refinement_loop (LoopAgent, max 3)"]
-    L --> D["itinerary_drafter<br/>calculate_trip_budget"]
-    D --> R["budget_critic<br/>Validates budget & preferences"]
+    L --> D["itinerary_drafter (gemini-4-neon)<br/>calculate_trip_budget"]
+    D --> R["budget_critic (gemini-4-neon)<br/>Validates budget & preferences"]
     R -->|"Needs revision (critic_feedback)"| D
     R -->|"Approved (exit_loop -> escalate=True)"| C
-    C -->|"Grounded itinerary + budget breakdown"| U
+    C -->|"commit_trip_booking >= EUR 500"| H["ADK Human-in-the-Loop Gate<br/>(request_confirmation)"]
+    H -->|"Approved / Rejected"| U
 ```
 
 ---
@@ -36,72 +38,50 @@ flowchart TD
 
 | Pillar | Implementation | Key Files |
 | :--- | :--- | :--- |
-| **1. Tool & Interface Design** | 8 typed Python tools with Google-style docstrings, Pydantic v2 schemas, deterministic budget math, and structured error dicts (`status: "error"`, `error_code`) instead of raw exceptions. | `voyager_concierge/schemas.py`, `voyager_concierge/tools/travel_tools.py`, `voyager_concierge/tools/planning_tools.py` |
-| **2. Context & Memory** | Shared session state via `output_key`, user-scoped cross-session preferences (`user:preferences`), long-term episodic memory (`MemoryService` + `persist_session_to_memory` callback + `load_memory`), and Markdown artifact export (`save_artifact`). | `voyager_concierge/memory/session_memory.py`, `voyager_concierge/tools/planning_tools.py` |
-| **3. Orchestration & Logic** | Coordinator (`LlmAgent`) + `SequentialAgent` + `ParallelAgent` fan-out + `LoopAgent` (Draft → Critic with `exit_loop` escalation) + `before_model_callback` input guardrails. | `voyager_concierge/agent.py`, `voyager_concierge/sub_agents/researchers.py`, `voyager_concierge/sub_agents/planner_loop.py` |
-| **4. Observability & Tracing** | Structured JSON logs enriched with OpenTelemetry `trace_id`/`span_id`, configurable OTLP span exporter, per-tool latency & error telemetry callbacks, 19 `pytest` unit/architecture tests, and ADK `evalset.json`. | `voyager_concierge/observability/`, `tests/`, `evals/` |
-| **5. Infrastructure & CI/CD** | Multi-stage non-root `Dockerfile` with `HEALTHCHECK`, Cloud Run deployment script (`--no-allow-unauthenticated`, Vertex AI ADC), `.env.example`, and GitHub Actions CI (Ruff + pytest + Docker build + optional ADK eval). | `Dockerfile`, `deploy/deploy_cloud_run.sh`, `.github/workflows/ci.yml`, `.env.example` |
+| **1. Tool & Interface Design** | 9 typed Python tools with Google-style docstrings, Pydantic v2 schemas, deterministic budget math, and guided structured error recovery (`status: "error"`, `error_code`, `supported_destinations`). | `voyager_concierge/schemas.py`, `voyager_concierge/tools/travel_tools.py`, `voyager_concierge/tools/planning_tools.py` |
+| **2. Context & Memory** | Persistent `DatabaseSessionService` (async SQLite locally, PostgreSQL/Spanner via `SESSION_DB_URL`, or `VertexAiSessionService`), automatic history compaction (`EventsCompactionConfig`: sliding window + token threshold) + `ContextCacheConfig` + post-pipeline state compaction (`compact_pipeline_state_callback`), cross-session `user:preferences`, and async episodic memory consolidation (`persist_session_to_memory`). | `voyager_concierge/memory/session_memory.py`, `voyager_concierge/agent.py` |
+| **3. Orchestration & Logic** | Coordinator + `SequentialAgent` + `ParallelAgent` + `LoopAgent` (`exit_loop`), **Strategic Multi-Tier Model Routing** (`gemini-3.8-flash` fast tier, `gemini-4-hydrogen` coordinator tier, `gemini-4-neon` reasoning tier + dynamic runtime complexity escalation in `routing.py`), and explicit **Human-in-the-Loop (HITL)** execution hooks (`FunctionTool(require_confirmation=...)` + `tool_context.request_confirmation`). | `voyager_concierge/routing.py`, `voyager_concierge/tools/planning_tools.py`, `voyager_concierge/sub_agents/` |
+| **4. Observability & Tracing** | Structured JSON logs with OpenTelemetry `trace_id`/`span_id`, configurable OTLP span exporter, intent-vs-outcome tool callbacks, **Active PII Scrubbing Pipeline** (`google-cloud-dlp` `DlpServiceClient.deidentify_content` + deterministic local redactor scrubbing prompts, state, memory, and logs before storage), 31 `pytest` tests, and ADK `evalset.json`. | `voyager_concierge/observability/pii_redactor.py`, `voyager_concierge/observability/callbacks.py`, `tests/`, `evals/` |
+| **5. Infrastructure & CI/CD** | Declarative **Terraform** IaC (`terraform/` — Cloud Run v2, least-privilege IAM Service Account, Artifact Registry, Secret Manager `SESSION_DB_URL`, Cloud DLP/Trace APIs), multi-stage non-root `Dockerfile`, and GitHub Actions CI (`ruff` + `pytest` + `terraform fmt/validate` + `docker build` + conditional `adk eval`). | `terraform/`, `Dockerfile`, `.github/workflows/ci.yml`, `.env.example` |
 
 ---
 
 ## Quickstart (Local Development)
 
-### Prerequisites
-- Python **3.11+** (recommended **3.12**) and [`uv`](https://docs.astral.sh/uv/)
-- Either a **Google AI Studio API Key** (`GOOGLE_API_KEY`) or a **Google Cloud Project** with Vertex AI enabled.
-
 ### 1. Install dependencies
 ```bash
 uv sync
-```
-
-### 2. Configure environment variables
-```bash
 cp .env.example .env
 # Edit .env and set GOOGLE_API_KEY (or enable Vertex AI)
 ```
 
-### 3. Run unit & architecture tests (no API key required)
+### 2. Run lint & 31 unit/integration tests (no API key required)
 ```bash
 make lint
 make test
 ```
 
-### 4. Run the agent interactively
+### 3. Launch ADK Web UI (with persistent SQLite session DB)
 ```bash
-# ADK Web UI (http://127.0.0.1:8000)
 make web
-
-# Or interactive CLI
-make run
 ```
 
-Try prompts such as:
-- *"Remember that I am vegetarian and prefer boutique hotels."*
-- *"Plan a 3-night spring trip to Lisbon from MIL with a 950 EUR budget."*
-- *"Export this itinerary as a Markdown file."*
-
-### 5. Run ADK Evaluation Suite
+### 4. Run ADK Evaluation Suite
 ```bash
 make eval
 ```
 
 ---
 
-## Docker & Cloud Run Deployment
+## Declarative Infrastructure Deployment (Terraform)
 
-### Build & run locally with Docker
 ```bash
-docker build -t voyager-concierge:local .
-docker run --rm -p 8080:8080 --env-file .env voyager-concierge:local
-```
-
-### Deploy to Google Cloud Run
-```bash
-chmod +x deploy/deploy_cloud_run.sh
-export GCP_PROJECT_ID="your-gcp-project-id"
-export GCP_REGION="us-central1"
-./deploy/deploy_cloud_run.sh
+cd terraform
+cp terraform.tfvars.example terraform.tfvars
+# Edit terraform.tfvars with your GCP project_id and container_image URI
+terraform init
+terraform plan
+terraform apply
 ```
 
 ---
@@ -120,20 +100,31 @@ export GCP_REGION="us-central1"
 ├── evals/
 │   ├── test_config.json
 │   └── trip_planning.evalset.json
+├── terraform/
+│   ├── main.tf
+│   ├── outputs.tf
+│   ├── terraform.tfvars.example
+│   ├── variables.tf
+│   └── versions.tf
 ├── tests/
 │   ├── test_architecture.py
 │   ├── test_callbacks.py
+│   ├── test_memory_persistence.py
+│   ├── test_pii_redaction.py
+│   ├── test_routing_and_hitl.py
 │   └── test_tools.py
 └── voyager_concierge/
     ├── __init__.py
     ├── agent.py
     ├── config.py
+    ├── routing.py
     ├── schemas.py
     ├── data/mock_catalog.py
     ├── memory/session_memory.py
     ├── observability/
     │   ├── callbacks.py
     │   ├── logging_config.py
+    │   ├── pii_redactor.py
     │   └── tracing.py
     ├── sub_agents/
     │   ├── planner_loop.py

@@ -1,19 +1,23 @@
-"""Stateful planning, memory, artifact, and loop-control tools.
+"""Stateful planning, memory, artifact, loop-control, and HITL booking tools.
 
-Uses ADK `ToolContext` to:
+Uses ADK `ToolContext` and `FunctionTool(..., require_confirmation=...)` to:
 - Persist deterministic budget calculations into session state.
 - Save user preferences under the `user:` state prefix for cross-session recall.
 - Export finalized itineraries as Markdown artifacts.
+- Enforce explicit Human-in-the-Loop (HITL) approval (`request_confirmation` /
+  `require_confirmation`) before committing trip bookings above the safety threshold.
 - Signal `LoopAgent` termination via `tool_context.actions.escalate = True`.
 """
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
-from google.adk.tools import ToolContext
+from google.adk.tools import FunctionTool, ToolContext
 from google.genai import types
 
+from voyager_concierge.config import get_settings
 from voyager_concierge.schemas import BudgetBreakdown
 
 
@@ -78,7 +82,6 @@ def calculate_trip_budget(
         delta_eur=delta,
     )
 
-    # Persist into session state so downstream agents (e.g. Critic) can inspect exact figures.
     tool_context.state["budget_breakdown"] = breakdown.model_dump()
 
     return {
@@ -155,6 +158,110 @@ async def export_itinerary_artifact(
         "filename": clean_name,
         "version": version,
     }
+
+
+def requires_booking_confirmation(
+    destination: str,
+    flight_id: str,
+    hotel_id: str,
+    total_eur: float,
+) -> bool:
+    """Predicate used by ADK `FunctionTool(require_confirmation=...)` HITL gate."""
+    del destination, flight_id, hotel_id
+    return total_eur >= get_settings().hitl_budget_threshold_eur
+
+
+def commit_trip_booking(
+    destination: str,
+    flight_id: str,
+    hotel_id: str,
+    total_eur: float,
+    tool_context: ToolContext,
+) -> dict[str, Any]:
+    """Commit a synthetic reservation with an explicit Human-in-the-Loop (HITL) hook.
+
+    Whenever `total_eur` meets or exceeds the configured HITL safety threshold
+    (default 500 EUR), execution pauses via `tool_context.request_confirmation(...)`
+    until a human explicitly approves or rejects the booking.
+
+    Args:
+        destination: Approved destination city name.
+        flight_id: Selected catalog flight identifier (e.g. 'VY-LIS-101').
+        hotel_id: Selected catalog hotel identifier (e.g. 'HT-LIS-01').
+        total_eur: Total approved trip price in EUR.
+        tool_context: ADK ToolContext (injected automatically by the framework).
+
+    Returns:
+        Booking status dictionary ('pending_human_approval', 'rejected_by_human',
+        or 'booked' with synthetic reservation reference).
+    """
+    if total_eur <= 0:
+        return {
+            "status": "error",
+            "error_code": "INVALID_PARAMETER",
+            "message": "total_eur must be a positive amount.",
+        }
+
+    threshold = get_settings().hitl_budget_threshold_eur
+    confirmation = getattr(tool_context, "tool_confirmation", None)
+
+    if total_eur >= threshold:
+        if confirmation is None:
+            tool_context.request_confirmation(
+                hint=(
+                    f"Human approval required before booking {destination.title()} "
+                    f"(Flight {flight_id}, Hotel {hotel_id}) for EUR {total_eur:.2f} "
+                    f"(threshold: EUR {threshold:.2f})."
+                ),
+                payload={
+                    "destination": destination.lower(),
+                    "flight_id": flight_id,
+                    "hotel_id": hotel_id,
+                    "total_eur": round(total_eur, 2),
+                },
+            )
+            tool_context.state["pending_hitl_booking"] = {
+                "destination": destination.lower(),
+                "flight_id": flight_id,
+                "hotel_id": hotel_id,
+                "total_eur": round(total_eur, 2),
+            }
+            return {
+                "status": "pending_human_approval",
+                "message": (
+                    f"Awaiting explicit human confirmation to commit EUR {total_eur:.2f} "
+                    f"booking for {destination.title()}."
+                ),
+            }
+
+        if not confirmation.confirmed:
+            tool_context.state["pending_hitl_booking"] = None
+            return {
+                "status": "rejected_by_human",
+                "message": "Booking cancelled because human reviewer rejected confirmation.",
+            }
+
+    booking_ref = f"SYN-{uuid.uuid4().hex[:8].upper()}"
+    record = {
+        "booking_reference": booking_ref,
+        "destination": destination.strip().lower(),
+        "flight_id": flight_id,
+        "hotel_id": hotel_id,
+        "total_eur": round(total_eur, 2),
+        "human_verified": total_eur >= threshold,
+    }
+    tool_context.state["confirmed_booking"] = record
+    tool_context.state["pending_hitl_booking"] = None
+    return {
+        "status": "booked",
+        "booking": record,
+    }
+
+
+commit_trip_booking_tool = FunctionTool(
+    commit_trip_booking,
+    require_confirmation=requires_booking_confirmation,
+)
 
 
 def exit_loop(

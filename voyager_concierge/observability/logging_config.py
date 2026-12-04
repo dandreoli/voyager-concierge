@@ -1,4 +1,4 @@
-"""Structured JSON logging configuration for Voyager Concierge."""
+"""Structured JSON logging configuration with automatic PII scrubbing."""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 from opentelemetry import trace
+
+from voyager_concierge.observability.pii_redactor import get_pii_redactor
 
 _STANDARD_ATTRS = frozenset(
     {
@@ -39,14 +41,15 @@ _STANDARD_ATTRS = frozenset(
 
 
 class JsonLogFormatter(logging.Formatter):
-    """Emit structured JSON logs enriched with OpenTelemetry trace/span IDs."""
+    """Emit structured JSON logs with OTel trace IDs and active PII scrubbing."""
 
     def format(self, record: logging.LogRecord) -> str:
+        redactor = get_pii_redactor()
         payload: dict[str, Any] = {
             "timestamp": datetime.now(UTC).isoformat(),
             "level": record.levelname,
             "logger": record.name,
-            "message": record.getMessage(),
+            "message": redactor.redact_text(record.getMessage()).redacted_text,
         }
 
         span = trace.get_current_span()
@@ -57,10 +60,12 @@ class JsonLogFormatter(logging.Formatter):
 
         for key, value in record.__dict__.items():
             if key not in _STANDARD_ATTRS and not key.startswith("_"):
-                payload[key] = value
+                payload[key] = redactor.scrub_payload(value)
 
         if record.exc_info:
-            payload["exception"] = self.formatException(record.exc_info)
+            payload["exception"] = redactor.redact_text(
+                self.formatException(record.exc_info)
+            ).redacted_text
 
         return json.dumps(payload, default=str)
 

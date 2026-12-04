@@ -13,6 +13,7 @@ from voyager_concierge.observability import (
     after_tool_observability_callback,
     before_tool_observability_callback,
 )
+from voyager_concierge.routing import strategic_model_router_callback
 from voyager_concierge.tools import (
     get_weather_forecast,
     search_activities,
@@ -24,7 +25,7 @@ _settings = get_settings()
 
 flight_hotel_researcher = LlmAgent(
     name="flight_hotel_researcher",
-    model=_settings.model_name,
+    model=_settings.fast_model,
     description=(
         "Researches synthetic flight and hotel options for the requested destination, "
         "origin, number of nights, style preference, and budget."
@@ -45,6 +46,7 @@ Never invent prices or hotels outside the tool responses. If a destination is un
 clearly report the supported destinations returned by the tool.
 """.strip(),
     tools=[search_flights, search_hotels],
+    before_model_callback=strategic_model_router_callback,
     before_tool_callback=before_tool_observability_callback,
     after_tool_callback=after_tool_observability_callback,
     output_key="transport_and_stay_research",
@@ -52,7 +54,7 @@ clearly report the supported destinations returned by the tool.
 
 activity_weather_researcher = LlmAgent(
     name="activity_weather_researcher",
-    model=_settings.model_name,
+    model=_settings.fast_model,
     description=(
         "Researches synthetic local activities, dining experiences, and seasonal weather "
         "forecasts with packing tips."
@@ -70,6 +72,7 @@ Your task:
 Never invent activities or prices outside the tool responses.
 """.strip(),
     tools=[search_activities, get_weather_forecast],
+    before_model_callback=strategic_model_router_callback,
     before_tool_callback=before_tool_observability_callback,
     after_tool_callback=after_tool_observability_callback,
     output_key="activities_and_weather_research",

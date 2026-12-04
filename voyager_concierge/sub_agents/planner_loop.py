@@ -16,13 +16,14 @@ from voyager_concierge.observability import (
     after_tool_observability_callback,
     before_tool_observability_callback,
 )
+from voyager_concierge.routing import strategic_model_router_callback
 from voyager_concierge.tools import calculate_trip_budget, exit_loop
 
 _settings = get_settings()
 
 itinerary_drafter = LlmAgent(
     name="itinerary_drafter",
-    model=_settings.model_name,
+    model=_settings.reasoning_model,
     description=(
         "Drafts or revises a day-by-day travel itinerary and computes exact costs using "
         "`calculate_trip_budget`."
@@ -58,6 +59,7 @@ Your task:
    - Exact Budget Breakdown from `calculate_trip_budget`
 """.strip(),
     tools=[calculate_trip_budget],
+    before_model_callback=strategic_model_router_callback,
     before_tool_callback=before_tool_observability_callback,
     after_tool_callback=after_tool_observability_callback,
     output_key="current_itinerary",
@@ -65,7 +67,7 @@ Your task:
 
 budget_critic = LlmAgent(
     name="budget_critic",
-    model=_settings.model_name,
+    model=_settings.reasoning_model,
     description=(
         "Validates that the drafted itinerary fits within budget and respects user "
         "preferences; calls `exit_loop` when approved."
@@ -98,6 +100,7 @@ Decision:
   next iteration.
 """.strip(),
     tools=[exit_loop],
+    before_model_callback=strategic_model_router_callback,
     before_tool_callback=before_tool_observability_callback,
     after_tool_callback=after_tool_observability_callback,
     output_key="critic_feedback",

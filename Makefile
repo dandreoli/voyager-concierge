@@ -16,7 +16,7 @@ eval:
 	uv run adk eval voyager_concierge evals/trip_planning.evalset.json --config_file_path=evals/test_config.json
 
 web:
-	uv run adk web .
+	uv run adk web --session_service_uri=$${SESSION_DB_URL:-sqlite+aiosqlite:///./.adk/voyager_sessions.db} .
 
 run:
 	uv run adk run voyager_concierge

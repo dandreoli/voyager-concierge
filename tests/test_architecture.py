@@ -51,8 +51,8 @@ def test_output_keys_for_inter_agent_state_passing() -> None:
     assert budget_critic.output_key == "critic_feedback"
 
 
-def test_runner_wires_session_memory_and_artifact_services() -> None:
-    runner = build_runner(root_agent)
+def test_runner_wires_session_memory_and_artifact_services(tmp_path) -> None:
+    runner = build_runner(db_url=f"sqlite+aiosqlite:///{tmp_path / 'arch.db'}")
     assert runner.app_name == APP_NAME
     assert runner.session_service is not None
     assert runner.memory_service is not None

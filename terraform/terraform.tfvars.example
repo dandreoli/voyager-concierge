@@ -1,0 +1,8 @@
+project_id        = "your-gcp-project-id"
+region            = "us-central1"
+service_name      = "voyager-concierge"
+container_image   = "us-central1-docker.pkg.dev/your-gcp-project-id/voyager-concierge-repo/voyager-concierge:latest"
+coordinator_model = "gemini-4-hydrogen"
+fast_model        = "gemini-3.8-flash"
+reasoning_model   = "gemini-4-neon"
+enable_cloud_dlp  = true

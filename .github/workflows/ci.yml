@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -20,6 +21,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
+          version: "latest"
           enable-cache: true
 
       - name: Set up Python 3.12
@@ -34,6 +36,15 @@ jobs:
       - name: Run pytest suite
         run: uv run pytest -v
 
+      - name: Run ADK Eval Suite (when GOOGLE_API_KEY secret is set)
+        env:
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          GOOGLE_GENAI_USE_VERTEXAI: "FALSE"
+        if: env.GOOGLE_API_KEY != ''
+        run: |
+          printf 'n\n' | uv run adk eval voyager_concierge evals/trip_planning.evalset.json \
+            --config_file_path=evals/test_config.json
+
   docker-build-check:
     name: Docker Build Verification
     runs-on: ubuntu-latest
@@ -44,28 +55,3 @@ jobs:
 
       - name: Build production Docker image
         run: docker build -t voyager-concierge:ci .
-
-  adk-eval:
-    name: ADK Agent Evaluation (Optional)
-    runs-on: ubuntu-latest
-    needs: lint-and-test
-    if: ${{ secrets.GOOGLE_API_KEY != '' }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
-        with:
-          enable-cache: true
-
-      - name: Install locked dependencies
-        run: uv sync --frozen
-
-      - name: Run ADK Eval Suite
-        env:
-          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
-          GOOGLE_GENAI_USE_VERTEXAI: "FALSE"
-        run: |
-          uv run adk eval voyager_concierge evals/trip_planning.evalset.json \
-            --config_file_path=evals/test_config.json
